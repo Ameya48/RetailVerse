@@ -1,0 +1,153 @@
+# ── Grafana ConfigMap (datasource + dashboard provisioning) ──
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: retailverse
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        url: http://prometheus:9090
+        access: proxy
+        isDefault: true
+        editable: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: retailverse
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: RetailVerse
+        folder: RetailVerse
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-retailverse
+  namespace: retailverse
+data:
+  retailverse.json: |
+    {
+      "title": "RetailVerse – Platform Overview",
+      "uid": "retailverse-main",
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "HTTP Request Rate",
+          "gridPos": {"x":0,"y":0,"w":6,"h":4},
+          "targets": [{"expr": "sum(rate(http_requests_total[1m]))", "legendFormat": "req/s"}]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Payment Success Rate",
+          "gridPos": {"x":6,"y":0,"w":6,"h":4},
+          "targets": [{"expr": "rate(payment_success_total[5m]) / (rate(payment_success_total[5m]) + rate(payment_failure_total[5m])) * 100", "legendFormat": "%"}]
+        },
+        {
+          "id": 3, "type": "stat", "title": "Services Up",
+          "gridPos": {"x":12,"y":0,"w":6,"h":4},
+          "targets": [{"expr": "count(up == 1)", "legendFormat": "healthy"}]
+        },
+        {
+          "id": 4, "type": "graph", "title": "Request Rate per Service",
+          "gridPos": {"x":0,"y":4,"w":24,"h":8},
+          "targets": [
+            {"expr": "rate(http_requests_total{job='user-service'}[1m])", "legendFormat": "user-service"},
+            {"expr": "rate(http_requests_total{job='product-service'}[1m])", "legendFormat": "product-service"},
+            {"expr": "rate(http_requests_total{job='order-service'}[1m])", "legendFormat": "order-service"},
+            {"expr": "rate(http_requests_total{job='payment-service'}[1m])", "legendFormat": "payment-service"}
+          ]
+        },
+        {
+          "id": 5, "type": "graph", "title": "Payment Failures vs Successes",
+          "gridPos": {"x":0,"y":12,"w":12,"h":8},
+          "targets": [
+            {"expr": "rate(payment_success_total[5m])", "legendFormat": "success"},
+            {"expr": "rate(payment_failure_total[5m])", "legendFormat": "failure"}
+          ]
+        },
+        {
+          "id": 6, "type": "graph", "title": "HTTP Latency (p99)",
+          "gridPos": {"x":12,"y":12,"w":12,"h":8},
+          "targets": [
+            {"expr": "histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))", "legendFormat": "p99 latency"}
+          ]
+        }
+      ],
+      "time": {"from": "now-1h", "to": "now"},
+      "refresh": "10s"
+    }
+---
+# ── Grafana Deployment ────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: retailverse
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:10.2.0
+          ports:
+            - containerPort: 3000
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: "admin"
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              value: "retailverse123"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+          volumeMounts:
+            - name: grafana-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: grafana-dashboard-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: grafana-dashboard-retailverse
+              mountPath: /var/lib/grafana/dashboards
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "200m"
+      volumes:
+        - name: grafana-datasources
+          configMap:
+            name: grafana-datasources
+        - name: grafana-dashboard-provider
+          configMap:
+            name: grafana-dashboard-provider
+        - name: grafana-dashboard-retailverse
+          configMap:
+            name: grafana-dashboard-retailverse
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: retailverse
+spec:
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
+  type: NodePort

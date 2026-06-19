@@ -1,0 +1,75 @@
+version: "3.9"
+
+services:
+  user-service:
+    build: ./user-service
+    container_name: retailverse-user
+    ports:
+      - "8001:8001"
+    environment:
+      - SERVICE_NAME=user-service
+    networks:
+      - retailverse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  product-service:
+    build: ./product-service
+    container_name: retailverse-product
+    ports:
+      - "8002:8002"
+    environment:
+      - SERVICE_NAME=product-service
+    networks:
+      - retailverse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  order-service:
+    build: ./order-service
+    container_name: retailverse-order
+    ports:
+      - "8003:8003"
+    environment:
+      - SERVICE_NAME=order-service
+      - PRODUCT_SERVICE_URL=http://product-service:8002
+      - PAYMENT_SERVICE_URL=http://payment-service:8004
+    networks:
+      - retailverse-net
+    depends_on:
+      - product-service
+      - payment-service
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  payment-service:
+    build: ./payment-service
+    container_name: retailverse-payment
+    ports:
+      - "8004:8004"
+    environment:
+      - SERVICE_NAME=payment-service
+    networks:
+      - retailverse-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  retailverse-net:
+    driver: bridge

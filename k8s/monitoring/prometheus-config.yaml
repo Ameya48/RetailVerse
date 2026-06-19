@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: []
+
+    rule_files:
+      - "/etc/prometheus/alerts.yml"
+
+    scrape_configs:
+      # Scrape Prometheus itself
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+
+      # Scrape all RetailVerse services via pod annotations
+      - job_name: 'retailverse-services'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - retailverse
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: service
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+
+  alerts.yml: |
+    groups:
+      - name: retailverse-alerts
+        rules:
+          # Alert if any service is down
+          - alert: ServiceDown
+            expr: up{namespace="retailverse"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Service {{ $labels.service }} is down"
+              description: "Service has been down for more than 1 minute"
+
+          # Alert on high payment failure rate
+          - alert: HighPaymentFailureRate
+            expr: rate(payment_failure_total[5m]) > 0.3
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High payment failure rate detected"
+              description: "Payment failure rate exceeds 30% over last 5 minutes"
+
+          # Alert on high CPU
+          - alert: HighCPUUsage
+            expr: rate(process_cpu_seconds_total{namespace="retailverse"}[5m]) > 0.8
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High CPU usage on {{ $labels.service }}"
+
+          # Alert on high HTTP error rate
+          - alert: HighErrorRate
+            expr: rate(http_requests_total{status=~"5..",namespace="retailverse"}[5m]) > 0.1
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "High 5xx error rate on {{ $labels.service }}"

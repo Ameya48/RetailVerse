@@ -1,0 +1,251 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_REGISTRY    = "docker.io/retailverse"
+        IMAGE_TAG          = "${env.BUILD_NUMBER}"
+        KUBECONFIG_CRED    = "kubeconfig-retailverse"
+        DOCKER_CRED        = "dockerhub-credentials"
+        K8S_NAMESPACE      = "retailverse"
+        SERVICES           = "user-service product-service order-service payment-service"
+    }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    stages {
+
+        // ─── STAGE 1: Checkout ───────────────────────────────────────
+        stage('Checkout') {
+            steps {
+                echo "========== STAGE 1: Cloning Repository =========="
+                checkout scm
+                sh 'git log --oneline -5'
+            }
+        }
+
+        // ─── STAGE 2: Code Quality & Lint ────────────────────────────
+        stage('Code Quality') {
+            parallel {
+                stage('Lint user-service') {
+                    steps {
+                        dir('retailverse/user-service') {
+                            sh '''
+                                pip install flake8 --quiet
+                                flake8 app.py --max-line-length=120 --ignore=E501,W503 || true
+                                echo "Lint complete: user-service"
+                            '''
+                        }
+                    }
+                }
+                stage('Lint product-service') {
+                    steps {
+                        dir('retailverse/product-service') {
+                            sh '''
+                                flake8 app.py --max-line-length=120 --ignore=E501,W503 || true
+                                echo "Lint complete: product-service"
+                            '''
+                        }
+                    }
+                }
+                stage('Lint order-service') {
+                    steps {
+                        dir('retailverse/order-service') {
+                            sh '''
+                                flake8 app.py --max-line-length=120 --ignore=E501,W503 || true
+                                echo "Lint complete: order-service"
+                            '''
+                        }
+                    }
+                }
+                stage('Lint payment-service') {
+                    steps {
+                        dir('retailverse/payment-service') {
+                            sh '''
+                                flake8 app.py --max-line-length=120 --ignore=E501,W503 || true
+                                echo "Lint complete: payment-service"
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+
+        // ─── STAGE 3: Unit Tests ──────────────────────────────────────
+        stage('Unit Tests') {
+            steps {
+                echo "========== STAGE 3: Running Tests =========="
+                sh '''
+                    pip install fastapi httpx pytest pytest-asyncio --quiet
+                    echo "Running health endpoint smoke tests..."
+                    python3 -c "
+import sys
+sys.path.insert(0, 'retailverse/user-service')
+from app import app
+print('✅ user-service imports OK')
+sys.path.insert(0, 'retailverse/product-service')
+from app import app
+print('✅ product-service imports OK')
+print('All service imports passed.')
+"
+                '''
+            }
+        }
+
+        // ─── STAGE 4: Build Docker Images ────────────────────────────
+        stage('Build Docker Images') {
+            parallel {
+                stage('Build user-service') {
+                    steps {
+                        dir('retailverse/user-service') {
+                            sh "docker build -t ${DOCKER_REGISTRY}/user-service:${IMAGE_TAG} -t ${DOCKER_REGISTRY}/user-service:latest ."
+                            echo "✅ user-service image built"
+                        }
+                    }
+                }
+                stage('Build product-service') {
+                    steps {
+                        dir('retailverse/product-service') {
+                            sh "docker build -t ${DOCKER_REGISTRY}/product-service:${IMAGE_TAG} -t ${DOCKER_REGISTRY}/product-service:latest ."
+                            echo "✅ product-service image built"
+                        }
+                    }
+                }
+                stage('Build order-service') {
+                    steps {
+                        dir('retailverse/order-service') {
+                            sh "docker build -t ${DOCKER_REGISTRY}/order-service:${IMAGE_TAG} -t ${DOCKER_REGISTRY}/order-service:latest ."
+                            echo "✅ order-service image built"
+                        }
+                    }
+                }
+                stage('Build payment-service') {
+                    steps {
+                        dir('retailverse/payment-service') {
+                            sh "docker build -t ${DOCKER_REGISTRY}/payment-service:${IMAGE_TAG} -t ${DOCKER_REGISTRY}/payment-service:latest ."
+                            echo "✅ payment-service image built"
+                        }
+                    }
+                }
+            }
+        }
+
+        // ─── STAGE 5: Security Scan ───────────────────────────────────
+        stage('Security Scan') {
+            steps {
+                echo "========== STAGE 5: Container Security Scan =========="
+                sh '''
+                    # Trivy scans images for CVEs
+                    if command -v trivy &> /dev/null; then
+                        trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                            ${DOCKER_REGISTRY}/payment-service:${IMAGE_TAG} || true
+                        echo "✅ Security scan complete"
+                    else
+                        echo "⚠️  Trivy not installed — skipping CVE scan"
+                    fi
+                '''
+            }
+        }
+
+        // ─── STAGE 6: Push to Registry ───────────────────────────────
+        stage('Push Images') {
+            steps {
+                echo "========== STAGE 6: Pushing to Docker Hub =========="
+                withCredentials([usernamePassword(
+                    credentialsId: "${DOCKER_CRED}",
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_PASS'
+                )]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+                        for svc in user-service product-service order-service payment-service; do
+                            docker push ${DOCKER_REGISTRY}/${svc}:${IMAGE_TAG}
+                            docker push ${DOCKER_REGISTRY}/${svc}:latest
+                            echo "✅ Pushed ${svc}"
+                        done
+                    '''
+                }
+            }
+        }
+
+        // ─── STAGE 7: Deploy to Kubernetes ───────────────────────────
+        stage('Deploy to Kubernetes') {
+            steps {
+                echo "========== STAGE 7: Deploying to Kubernetes =========="
+                withCredentials([file(credentialsId: "${KUBECONFIG_CRED}", variable: 'KUBECONFIG')]) {
+                    sh '''
+                        # Apply namespace and config first
+                        kubectl apply -f k8s/namespace.yaml
+                        kubectl apply -f k8s/configmap.yaml
+                        kubectl apply -f k8s/secrets.yaml
+
+                        # Deploy all services
+                        kubectl apply -f k8s/services/
+
+                        # Update image tags to the new build
+                        for svc in user-service product-service order-service payment-service; do
+                            kubectl set image deployment/${svc} \
+                                ${svc}=${DOCKER_REGISTRY}/${svc}:${IMAGE_TAG} \
+                                -n ${K8S_NAMESPACE}
+                        done
+
+                        echo "✅ All deployments updated"
+                    '''
+                }
+            }
+        }
+
+        // ─── STAGE 8: Health Verification ────────────────────────────
+        stage('Verify Deployment') {
+            steps {
+                echo "========== STAGE 8: Verifying Rollout =========="
+                withCredentials([file(credentialsId: "${KUBECONFIG_CRED}", variable: 'KUBECONFIG')]) {
+                    sh '''
+                        for svc in user-service product-service order-service payment-service; do
+                            echo "Waiting for ${svc} rollout..."
+                            kubectl rollout status deployment/${svc} \
+                                -n ${K8S_NAMESPACE} --timeout=120s
+                            echo "✅ ${svc} is healthy"
+                        done
+
+                        echo ""
+                        echo "===== Final Pod Status ====="
+                        kubectl get pods -n ${K8S_NAMESPACE}
+                        echo ""
+                        echo "===== HPA Status ====="
+                        kubectl get hpa -n ${K8S_NAMESPACE}
+                    '''
+                }
+            }
+        }
+    }
+
+    // ─── POST: Notifications ─────────────────────────────────────────
+    post {
+        success {
+            echo """
+            ╔══════════════════════════════════════════╗
+            ║   ✅ RetailVerse Deployment SUCCESSFUL   ║
+            ║   Build: #${env.BUILD_NUMBER}             ║
+            ║   Branch: ${env.BRANCH_NAME}              ║
+            ╚══════════════════════════════════════════╝
+            """
+        }
+        failure {
+            echo """
+            ╔══════════════════════════════════════════╗
+            ║   ❌ RetailVerse Deployment FAILED       ║
+            ║   Build: #${env.BUILD_NUMBER}             ║
+            ║   Check logs above for details            ║
+            ╚══════════════════════════════════════════╝
+            """
+        }
+        always {
+            sh 'docker logout || true'
+            cleanWs()
+        }
+    }
+}

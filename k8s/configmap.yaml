@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retailverse-config
+  namespace: retailverse
+data:
+  PRODUCT_SERVICE_URL: "http://product-service:8002"
+  PAYMENT_SERVICE_URL: "http://payment-service:8004"
+  USER_SERVICE_URL: "http://user-service:8001"
+  ORDER_SERVICE_URL: "http://order-service:8003"
+  LOG_LEVEL: "INFO"
+  ENVIRONMENT: "production"
